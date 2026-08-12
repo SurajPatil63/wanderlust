@@ -1,96 +1,112 @@
 import User from '../models/user.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import axios from 'axios';
 import { HTTP_STATUS, RESPONSE_MESSAGES } from '../utils/constants.js';
 import { accessCookieOptions, refreshCookieOptions } from '../utils/cookie_options.js';
-const { hash, compareSync } = bcrypt;
+
+const { hash, compare } = bcrypt;
 const { sign } = jwt;
 
-//REGULAR EMAIL PASSWORD STRATEGY
-//1.Sign Up
-export const signUpWithEmail = async (req, res, next) => {
+function generateTokens(user) {
+  const payload = { name: user.name, _id: user._id };
+  const accessToken = sign(payload, process.env.JWT_SECRET, {
+    expiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN,
+  });
+  const refreshToken = sign(payload, process.env.JWT_SECRET, {
+    expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN,
+  });
+  return { accessToken, refreshToken };
+}
+
+// 1. Sign Up
+export const signUpWithEmail = async (req, res) => {
   try {
     const { name, email, password } = req.body;
     if (!name || !email || !password) {
-      throw new Error('All fields are required.');
+      return res.status(HTTP_STATUS.BAD_REQUEST).json({
+        success: false,
+        message: 'All fields are required.',
+      });
     }
-    const isExisitsUser = await User.findOne({ email });
-    if (isExisitsUser) {
-      throw new Error('User already exists.');
+
+    const existingUser = await User.findOne({ email });
+    if (existingUser) {
+      return res.status(HTTP_STATUS.CONFLICT).json({
+        success: false,
+        message: 'User already exists.',
+      });
     }
+
     const hashedPassword = await hash(password, 10);
     const newUser = await User.create({ name, email, password: hashedPassword });
-    const accessToken = sign({ name, _id: newUser._id }, process.env.JWT_SECRET, {
-      expiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN,
-    });
-    const refreshToken = sign({ name, _id: newUser._id }, process.env.JWT_SECRET, {
-      expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN,
-    });
+
+    const { accessToken, refreshToken } = generateTokens(newUser);
+
     res.cookie('access_token', accessToken, accessCookieOptions);
     res.cookie('refresh_token', refreshToken, refreshCookieOptions);
-    res.status(HTTP_STATUS.OK).json({
+
+    return res.status(HTTP_STATUS.CREATED).json({
       success: true,
       message: RESPONSE_MESSAGES.USERS.SIGNED_UP,
-      user: {
-        name: name,
-        id: newUser._id,
-      },
+      user: { name: newUser.name, id: newUser._id },
       accessToken,
       refreshToken,
     });
   } catch (error) {
-    res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
+    return res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
       success: false,
       message: error.message,
     });
   }
 };
 
-//2.Sign In
-export const signInWithEmail = async (req, res, next) => {
+// 2. Sign In
+export const signInWithEmail = async (req, res) => {
   try {
     const { email, password } = req.body;
     if (!email || !password) {
-      throw new Error('Both email and password are required');
+      return res.status(HTTP_STATUS.BAD_REQUEST).json({
+        success: false,
+        message: 'Both email and password are required.',
+      });
     }
-    const isUserExists = await User.findOne({ email });
-    if (!isUserExists) {
-      throw new Error('Email does not exist');
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(HTTP_STATUS.NOT_FOUND).json({
+        success: false,
+        message: 'Email does not exist.',
+      });
     }
-    let accessToken;
-    let refreshToken;
-    if (isUserExists && compareSync(password, isUserExists.password)) {
-      accessToken = sign(
-        { name: isUserExists.name, _id: isUserExists._id },
-        process.env.JWT_SECRET,
-        {
-          expiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN,
-        }
-      );
-      refreshToken = sign(
-        { name: isUserExists.name, _id: isUserExists._id },
-        process.env.JWT_SECRET,
-        {
-          expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN,
-        }
-      );
-      res.cookie('access_token', accessToken, accessCookieOptions);
-      res.cookie('refresh_token', refreshToken, refreshCookieOptions);
-    } else {
-      throw new Error('Invalid password');
+
+    const isMatch = await compare(password, user.password);
+    if (!isMatch) {
+      return res.status(HTTP_STATUS.UNAUTHORIZED).json({
+        success: false,
+        message: 'Invalid password.',
+      });
     }
-    res.status(HTTP_STATUS.OK).json({
+
+    const { accessToken, refreshToken } = generateTokens(user);
+
+    res.cookie('access_token', accessToken, accessCookieOptions);
+    res.cookie('refresh_token', refreshToken, refreshCookieOptions);
+
+    return res.status(HTTP_STATUS.OK).json({
       success: true,
-      user: {
-        name: isUserExists.name,
-        _id: isUserExists._id,
-      },
+      message: RESPONSE_MESSAGES.USERS.SIGNED_IN,
+      user: { name: user.name, id: user._id },
       accessToken,
       refreshToken,
-      message: RESPONSE_MESSAGES.USERS.SIGNED_IN,
     });
   } catch (error) {
+    return res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
     res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json({
       success: false,
       message: error.message,
